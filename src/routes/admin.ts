@@ -175,22 +175,89 @@ adminRouter.get("/backup", requireAuth, requireRole("admin", "super_admin"), asy
   return sendBackup(res, `${base}.json`, "application/json; charset=utf-8", JSON.stringify({ generatedAt: new Date().toISOString(), tables }, null, 2));
 });
 
-adminRouter.get("/users", requireAuth, requireRole("super_admin"), async (req, res) => {
+adminRouter.get("/users", requireAuth, requireRole("admin", "super_admin"), async (req, res) => {
   const { q } = query(z.object({ q: z.string().max(120).optional().default("") }), req);
   const search = q.toLowerCase();
-  const users = await prisma.user.findMany({
-    where: search ? { OR: [{ email: { contains: search } }, { displayName: { contains: search } }] } : {},
+  const [users, progressRows, topics, courses] = await Promise.all([
+    prisma.user.findMany({
+      where: search ? { OR: [{ email: { contains: search } }, { displayName: { contains: search } }] } : {},
+      select: {
+        id: true,
+        email: true,
+        displayName: true,
+        authProvider: true,
+        accessStatus: true,
+        trialEndsAt: true,
+        inviteToken: true,
+        createdAt: true,
+        roles: { select: { id: true, role: true, createdAt: true, userId: true } },
+      },
+      orderBy: { createdAt: "desc" },
+      take: 200,
+    }),
+    prisma.topicProgress.findMany({ orderBy: { updatedAt: "desc" }, take: 500 }),
+    prisma.topic.findMany({ select: { id: true, title: true, slug: true, unit: true, orderIndex: true, courseId: true } }),
+    prisma.course.findMany({ select: { id: true, title: true, slug: true } }),
+  ]);
+
+  const topicMap = new Map(topics.map((t: any) => [t.id, t]));
+  const courseMap = new Map(courses.map((c: any) => [c.id, c]));
+  const activityByUser = new Map<string, Array<{ topicId: string; topicTitle: string; courseTitle: string; unit: number; orderIndex: number; passed: boolean; bestQuizScore: number; updatedAt: string }>>();
+  for (const row of progressRows) {
+    const t: any = topicMap.get(row.topicId);
+    if (!t) continue;
+    const c: any = courseMap.get(t.courseId);
+    const list = activityByUser.get(row.userId) || [];
+    if (list.length < 15) {
+      list.push({
+        topicId: t.id,
+        topicTitle: t.title,
+        courseTitle: c?.title || "Course",
+        unit: t.unit,
+        orderIndex: t.orderIndex,
+        passed: Boolean(row.passed),
+        bestQuizScore: Number(row.bestQuizScore || 0),
+        updatedAt: row.updatedAt instanceof Date ? row.updatedAt.toISOString() : String(row.updatedAt || ""),
+      });
+      activityByUser.set(row.userId, list);
+    }
+  }
+
+  res.json({
+    users: users.map((u: any) => ({
+      ...u,
+      readingActivity: activityByUser.get(u.id) || [],
+    })),
+  });
+});
+
+const AccessBody = z.object({
+  accessStatus: z.enum(["trial", "approved", "blocked"]),
+  extendDays: z.number().int().min(1).max(365).optional(),
+});
+
+adminRouter.patch("/users/:id/access", requireAuth, requireRole("admin", "super_admin"), async (req, res) => {
+  const { id } = params(IdParam, req);
+  const { accessStatus, extendDays } = body(AccessBody, req);
+  const data: Record<string, any> = { accessStatus };
+  if (extendDays) {
+    data.trialEndsAt = new Date(Date.now() + extendDays * 24 * 60 * 60 * 1000);
+  }
+  const user = await prisma.user.update({
+    where: { id },
+    data,
     select: {
       id: true,
       email: true,
       displayName: true,
+      authProvider: true,
+      accessStatus: true,
+      trialEndsAt: true,
+      inviteToken: true,
       createdAt: true,
-      roles: { select: { id: true, role: true, createdAt: true, userId: true } },
     },
-    orderBy: { createdAt: "desc" },
-    take: 200,
   });
-  res.json({ users });
+  res.json({ user });
 });
 
 const RoleBody = z.object({

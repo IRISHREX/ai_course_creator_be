@@ -18,8 +18,13 @@ const baseOptions = {
 const userSchema = new Schema({
   _id: { type: String, default: id },
   email: { type: String, required: true, unique: true, lowercase: true, trim: true },
-  passwordHash: { type: String, required: true },
+  passwordHash: { type: String, default: "" },
   displayName: String,
+  authProvider: { type: String, default: "email" },
+  providerId: String,
+  accessStatus: { type: String, enum: ["trial", "approved", "blocked"], default: "trial" },
+  trialEndsAt: { type: Date, default: () => new Date(Date.now() + 7 * 24 * 60 * 60 * 1000) },
+  inviteToken: { type: String, default: id },
   createdAt: { type: Date, default: Date.now },
 }, baseOptions);
 

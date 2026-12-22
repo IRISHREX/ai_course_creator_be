@@ -82,4 +82,12 @@ export const env = {
   GOOGLE_AI_API_KEY: process.env.GOOGLE_AI_API_KEY || process.env.GEMINI_API_KEY || "",
   SUPER_ADMIN_EMAILS: (process.env.SUPER_ADMIN_EMAILS || "")
     .split(",").map(s => s.trim().toLowerCase()).filter(Boolean),
+  APP_URL: (process.env.APP_URL || "http://localhost:8080").replace(/\/$/, ""),
+  API_URL: (process.env.API_URL || "http://127.0.0.1:5000").replace(/\/$/, ""),
+  GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID || "",
+  GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET || "",
+  FACEBOOK_APP_ID: process.env.FACEBOOK_APP_ID || "",
+  FACEBOOK_APP_SECRET: process.env.FACEBOOK_APP_SECRET || "",
+  GITHUB_CLIENT_ID: process.env.GITHUB_CLIENT_ID || "",
+  GITHUB_CLIENT_SECRET: process.env.GITHUB_CLIENT_SECRET || "",
 };
