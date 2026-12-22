@@ -7,8 +7,10 @@ import { getUserAiKeys, markUserAiKeyLimited } from "../aiKeys.js";
 
 export const aiRouter = Router();
 
+const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
+
 const ChatBody = z.object({
-  model: z.string().default("google/gemini-2.5-flash"),
+  model: z.string().default(`google/${DEFAULT_GEMINI_MODEL}`),
   messages: z.array(z.object({
     role: z.string(),
     content: z.any(),
@@ -39,7 +41,9 @@ const ChatBody = z.object({
 });
 
 function toGeminiModel(model: string): string {
-  return model.replace(/^google\//, "") || "gemini-2.5-flash";
+  const normalized = model.replace(/^google\//, "").trim();
+  if (!normalized || normalized === "gemini-2.5-flash") return DEFAULT_GEMINI_MODEL;
+  return normalized;
 }
 
 function toGeminiText(content: unknown): string {
@@ -76,6 +80,30 @@ function parseFunctionArgs(value: unknown) {
   }
 }
 
+function toGeminiUserParts(content: unknown): Array<Record<string, unknown>> {
+  if (Array.isArray(content)) {
+    const parts: Array<Record<string, unknown>> = [];
+    for (const part of content) {
+      if (typeof part === "string") {
+        if (part) parts.push({ text: part });
+      } else if (part && typeof part === "object") {
+        const record = part as Record<string, any>;
+        if (record.inlineData?.data && record.inlineData?.mimeType) {
+          parts.push({ inlineData: { mimeType: String(record.inlineData.mimeType), data: String(record.inlineData.data) } });
+        } else if (record.inline_data?.data && record.inline_data?.mime_type) {
+          parts.push({ inlineData: { mimeType: String(record.inline_data.mime_type), data: String(record.inline_data.data) } });
+        } else if ("text" in record) {
+          parts.push({ text: String(record.text ?? "") });
+        } else {
+          parts.push({ text: JSON.stringify(record) });
+        }
+      }
+    }
+    return parts.length ? parts : [{ text: "" }];
+  }
+  return [{ text: toGeminiText(content) }];
+}
+
 function toGeminiContents(messages: Array<{ role: string; content?: unknown; tool_calls?: any[]; name?: string; tool_call_id?: string }>) {
   return messages
     .filter((message) => message.role !== "system")
@@ -103,7 +131,7 @@ function toGeminiContents(messages: Array<{ role: string; content?: unknown; too
       }
       return {
         role: "user",
-        parts: [{ text: toGeminiText(message.content) }],
+        parts: toGeminiUserParts(message.content),
       };
     });
 }
@@ -262,4 +290,87 @@ aiRouter.post("/chat", requireAuth, requireRole("admin", "super_admin"), async (
       total_tokens: data.usageMetadata.totalTokenCount,
     } : undefined,
   });
+});
+
+function toFetchableSourceUrl(rawUrl: string): string {
+  const parsed = new URL(rawUrl);
+  if (!["http:", "https:"].includes(parsed.protocol)) {
+    throw new Error("Only http and https URLs are supported.");
+  }
+  const docsMatch = parsed.pathname.match(/\/document\/d\/([a-zA-Z0-9_-]+)/);
+  if (parsed.hostname.includes("docs.google.com") && docsMatch?.[1]) {
+    return `https://docs.google.com/document/d/${docsMatch[1]}/export?format=txt`;
+  }
+  return parsed.toString();
+}
+
+function htmlToPlainText(html: string): string {
+  return html
+    .replace(/<script[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<\/(p|div|li|h[1-6]|tr|br)>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&amp;/gi, "&")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
+aiRouter.post("/fetch-url", requireAuth, requireRole("admin", "super_admin"), async (req: AuthedRequest, res) => {
+  const parsed = z.object({ url: z.string().trim().url() }).safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: "Please provide a valid URL." });
+
+  let targetUrl: string;
+  try {
+    targetUrl = toFetchableSourceUrl(parsed.data.url);
+  } catch (err: any) {
+    return res.status(400).json({ error: err?.message || "Invalid URL" });
+  }
+
+  let lastError = "Failed to fetch URL";
+  for (let attempt = 1; attempt <= 3; attempt += 1) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 25000);
+    try {
+      const response = await fetch(targetUrl, {
+        headers: { "User-Agent": "Mozilla/5.0 (compatible; CourseCreator/1.0)" },
+        signal: controller.signal,
+      }).finally(() => clearTimeout(timeout));
+
+      if (!response.ok) {
+        lastError = `Remote server returned HTTP ${response.status}`;
+        continue;
+      }
+
+      const contentType = (response.headers.get("content-type") || "").toLowerCase();
+      if (contentType.includes("application/pdf") || targetUrl.toLowerCase().split("?")[0].endsWith(".pdf")) {
+        const buffer = Buffer.from(await response.arrayBuffer());
+        if (!buffer.length) return res.status(422).json({ error: "Fetched PDF is empty." });
+        return res.json({
+          ok: true,
+          contentType: "application/pdf",
+          base64: buffer.toString("base64"),
+          attempts: attempt,
+        });
+      }
+
+      const rawText = await response.text();
+      const text = contentType.includes("text/html") ? htmlToPlainText(rawText) : rawText.trim();
+      if (!text) return res.status(422).json({ error: "Fetched document had no readable text." });
+      return res.json({
+        ok: true,
+        contentType: "text/plain",
+        text,
+        attempts: attempt,
+      });
+    } catch (err: any) {
+      lastError = err?.message || "Network error while fetching URL";
+    }
+  }
+
+  return res.status(502).json({ error: `Could not read from URL after 3 attempts: ${lastError}` });
 });

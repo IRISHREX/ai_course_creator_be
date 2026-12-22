@@ -368,7 +368,12 @@ function delegate(modelName: string) {
       const criteria = composite ? mongoWhere(composite) : mongoWhere(where);
       const update = args.update || {};
       const create = args.create || {};
-      const updateDoc: AnyRecord = { $setOnInsert: create };
+      // MongoDB rejects having the same path in both $set and $setOnInsert.
+      const insertOnly = Object.fromEntries(
+        Object.entries(create).filter(([key]) => !(key in update))
+      );
+      const updateDoc: AnyRecord = {};
+      if (Object.keys(insertOnly).length) updateDoc.$setOnInsert = insertOnly;
       if (Object.keys(update).length) updateDoc.$set = update;
       const updated = await model.findOneAndUpdate(criteria, updateDoc, { new: true, upsert: true, runValidators: true }).lean();
       return plain(updated);
