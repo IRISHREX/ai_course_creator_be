@@ -143,6 +143,13 @@ const pyqTopicSchema = new Schema({
 }, baseOptions);
 pyqTopicSchema.index({ pyqId: 1, topicId: 1 }, { unique: true });
 
+const appConfigSchema = new Schema({
+  _id: { type: String, default: id },
+  key: { type: String, required: true, unique: true },
+  value: { type: Schema.Types.Mixed },
+  updatedAt: { type: Date, default: Date.now },
+}, baseOptions);
+
 const models: Record<string, any> = {
   user: mongoose.model("User", userSchema, "users"),
   userAiKey: mongoose.model("UserAiKey", userAiKeySchema, "user_ai_keys"),
@@ -154,6 +161,7 @@ const models: Record<string, any> = {
   topicProgress: mongoose.model("TopicProgress", topicProgressSchema, "topic_progress"),
   coursePyq: mongoose.model("CoursePyq", coursePyqSchema, "course_pyq"),
   pyqTopic: mongoose.model("PyqTopic", pyqTopicSchema, "pyq_topics"),
+  appConfig: mongoose.model("AppConfig", appConfigSchema, "app_configs"),
 };
 
 function plain(value: any): any {
@@ -400,6 +408,7 @@ export const prisma: any = {
   topicProgress: delegate("topicProgress"),
   coursePyq: delegate("coursePyq"),
   pyqTopic: delegate("pyqTopic"),
+  appConfig: delegate("appConfig"),
   async $connect() {
     await mongoose.connect(env.DATABASE_URL);
   },

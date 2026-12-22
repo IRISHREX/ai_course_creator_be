@@ -279,6 +279,16 @@ adminRouter.post("/roles", requireAuth, requireRole("super_admin"), async (req, 
   res.json({ ok: true });
 });
 
+adminRouter.put("/guest-limit", requireAuth, requireRole("admin", "super_admin"), async (req, res) => {
+  const { guestReadLimitSeconds } = body(z.object({ guestReadLimitSeconds: z.number().int().min(0).max(86400) }), req);
+  await prisma.appConfig.upsert({
+    where: { key: "guestReadLimitSeconds" },
+    update: { value: guestReadLimitSeconds, updatedAt: new Date() },
+    create: { key: "guestReadLimitSeconds", value: guestReadLimitSeconds, updatedAt: new Date() },
+  });
+  res.json({ guestReadLimitSeconds });
+});
+
 adminRouter.delete("/users/:id", requireAuth, requireRole("super_admin"), async (req, res) => {
   const { id } = params(IdParam, req);
   await prisma.user.delete({ where: { id } });

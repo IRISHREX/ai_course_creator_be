@@ -2,10 +2,10 @@
 
 States: `started` | `pending` | `completed` | `updated`
 
-## Plan: OAuth, 2-Min Reading Gate, 7-Day Trial & Admin Approval
+## Plan: Admin Guest Timer & Compact OAuth UI
 - **State**: `completed` (`updated` from previous plan)
 - **Steps**:
-  1. `completed` — Pull `production` branch in both repositories.
-  2. `completed` — Implement backend OAuth 2.0 (Google, Facebook, GitHub), 7-day trial, approval link redemption, and reading activity endpoints.
-  3. `completed` — Implement frontend 2-minute guest reading gate, `AuthGateModal`, `Auth.tsx` OAuth/invite handling, trial banner, and `AdminUsers.tsx` approval + reading activity view.
-  4. `completed` — Build locally and push to `origin/production` in both repos (deploy only after user confirms).
+  1. `completed` — Add `AppConfig` model and `/auth/guest-limit` + `/admin/guest-limit` endpoints.
+  2. `completed` — Add admin timer selector in `AdminUsers.tsx` and dynamic countdown in `TopicPage.tsx`.
+  3. `completed` — Compact `Auth.tsx` & `AuthGateModal.tsx` with `"or login using"` + Google/Facebook/GitHub icon buttons.
+  4. `completed` — Build locally and push to `origin/production` (deploy only after user confirms).

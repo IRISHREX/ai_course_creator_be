@@ -69,3 +69,12 @@
   3. Added `/auth/oauth/:provider` + `/callback` (Google, Facebook, GitHub), `/auth/accept-invite`, and trial/approval status in `/auth/me` (`backend/src/routes/auth.ts`).
   4. Updated `GET /admin/users` and added `PATCH /admin/users/:id/access` in `backend/src/routes/admin.ts` to expose reading activity ("who is reading what") and allow approving, blocking, or copying approval links.
   5. Added `AuthGateModal.tsx`, updated `Auth.tsx`, `useAuth.tsx`, `TopicPage.tsx` (120s guest gate + 7-day trial tab + access lock), and `AdminUsers.tsx`, verified builds locally, and pushed `production` in both repos.
+
+## 8. Admin Guest Preview Timer & Compact OAuth Icon Row
+- **Title**: Configurable Guest Reading Timer & Compact OAuth Icon Buttons
+- **Requester**: IRISHREX
+- **Steps**:
+  1. Added `AppConfig` collection, `GET /auth/guest-limit`, and `PUT /admin/guest-limit` (`0s`, `15s`, `30s`, `2m`, `5m`, `1h`, `5h`).
+  2. Added Guest Reading Login Prompt selector in `AdminUsers.tsx` and dynamic timer in `TopicPage.tsx`.
+  3. Redesigned `AuthGateModal.tsx` and `Auth.tsx` with compact email/password form followed by `"or login using"` and 3-column Google/Facebook/GitHub SVG icon buttons.
+  4. Verified `backend` & `frontend` builds locally and pushed to `origin/production`.

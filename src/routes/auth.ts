@@ -130,6 +130,12 @@ authRouter.post("/accept-invite", async (req, res) => {
   });
 });
 
+authRouter.get("/guest-limit", async (_req, res) => {
+  const row = await prisma.appConfig.findUnique({ where: { key: "guestReadLimitSeconds" } });
+  const seconds = typeof row?.value === "number" ? row.value : 120;
+  res.json({ guestReadLimitSeconds: seconds });
+});
+
 authRouter.get("/oauth/providers", (_req, res) => {
   res.json({
     google: Boolean(env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET),
