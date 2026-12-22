@@ -12,6 +12,12 @@ export const authRouter = Router();
 
 const TRIAL_MS = 7 * 24 * 60 * 60 * 1000;
 
+async function getDefaultTrialMs(): Promise<number> {
+  const row = await prisma.appConfig.findUnique({ where: { key: "defaultTrialDays" } });
+  const days = typeof row?.value === "number" && row.value >= 1 ? row.value : 7;
+  return days * 24 * 60 * 60 * 1000;
+}
+
 function computeAccess(user: any, roles: string[] = []) {
   const isAdmin = roles.includes("admin") || roles.includes("super_admin");
   const status = user?.accessStatus || "trial";
@@ -46,6 +52,7 @@ authRouter.post("/signup", async (req, res) => {
 
   const passwordHash = await bcrypt.hash(password, 10);
   const isSuper = env.SUPER_ADMIN_EMAILS.includes(lower);
+  const trialMs = await getDefaultTrialMs();
   const user = await prisma.user.create({
     data: {
       email: lower,
@@ -53,7 +60,7 @@ authRouter.post("/signup", async (req, res) => {
       displayName: displayName || lower.split("@")[0],
       authProvider: "email",
       accessStatus: isSuper ? "approved" : "trial",
-      trialEndsAt: new Date(Date.now() + TRIAL_MS),
+      trialEndsAt: new Date(Date.now() + trialMs),
       inviteToken: randomUUID(),
       roles: { create: [{ role: "user" }] },
     },
@@ -94,10 +101,20 @@ authRouter.post("/login", async (req, res) => {
 });
 
 authRouter.get("/me", requireAuth, async (req: AuthedRequest, res) => {
-  const user = await prisma.user.findUnique({
+  let user = await prisma.user.findUnique({
     where: { id: req.user!.id },
     select: { id: true, email: true, displayName: true, authProvider: true, accessStatus: true, trialEndsAt: true, createdAt: true },
   });
+  if (user && user.accessStatus === "trial" && user.trialEndsAt && new Date(user.trialEndsAt).getTime() <= Date.now()) {
+    const isAdmin = req.user!.roles.includes("admin") || req.user!.roles.includes("super_admin");
+    if (!isAdmin) {
+      user = await prisma.user.update({
+        where: { id: user.id },
+        data: { accessStatus: "blocked" },
+        select: { id: true, email: true, displayName: true, authProvider: true, accessStatus: true, trialEndsAt: true, createdAt: true },
+      });
+    }
+  }
   res.json({ user: user ? { ...user, ...computeAccess(user, req.user!.roles) } : null, roles: req.user!.roles });
 });
 
@@ -292,6 +309,7 @@ authRouter.get("/oauth/:provider/callback", async (req, res) => {
     let user = await prisma.user.findUnique({ where: { email: profile.email } });
     if (!user) {
       const isSuper = env.SUPER_ADMIN_EMAILS.includes(profile.email);
+      const trialMs = await getDefaultTrialMs();
       user = await prisma.user.create({
         data: {
           email: profile.email,
@@ -300,7 +318,7 @@ authRouter.get("/oauth/:provider/callback", async (req, res) => {
           authProvider: provider,
           providerId: profile.providerId,
           accessStatus: isSuper ? "approved" : "trial",
-          trialEndsAt: new Date(Date.now() + TRIAL_MS),
+          trialEndsAt: new Date(Date.now() + trialMs),
           inviteToken: randomUUID(),
           roles: { create: [{ role: "user" }] },
         },

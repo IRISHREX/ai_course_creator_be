@@ -78,3 +78,11 @@
   2. Added Guest Reading Login Prompt selector in `AdminUsers.tsx` and dynamic timer in `TopicPage.tsx`.
   3. Redesigned `AuthGateModal.tsx` and `Auth.tsx` with compact email/password form followed by `"or login using"` and 3-column Google/Facebook/GitHub SVG icon buttons.
   4. Verified `backend` & `frontend` builds locally and pushed to `origin/production`.
+
+## 9. Configurable Auto-Disable / Trial Duration (`7d`–`1y` / Custom)
+- **Title**: Admin-Configurable Trial & Auto-Disable Duration
+- **Requester**: IRISHREX
+- **Steps**:
+  1. Added `GET /admin/trial-days` and `PUT /admin/trial-days` in `backend/src/routes/admin.ts` and dynamic `getDefaultTrialMs()` + auto-disable on expiry in `backend/src/routes/auth.ts`.
+  2. Added `7d`, `10d`, `12d`, `15d`, `1 month (30d)`, `1 year (365d)`, and `Custom days` controls in `AdminUsers.tsx`.
+  3. Verified `backend` and `frontend` builds locally and pushed to `origin/production`.

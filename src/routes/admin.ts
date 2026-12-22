@@ -289,6 +289,22 @@ adminRouter.put("/guest-limit", requireAuth, requireRole("admin", "super_admin")
   res.json({ guestReadLimitSeconds });
 });
 
+adminRouter.get("/trial-days", requireAuth, requireRole("admin", "super_admin"), async (_req, res) => {
+  const row = await prisma.appConfig.findUnique({ where: { key: "defaultTrialDays" } });
+  const defaultTrialDays = typeof row?.value === "number" && row.value >= 1 ? row.value : 7;
+  res.json({ defaultTrialDays });
+});
+
+adminRouter.put("/trial-days", requireAuth, requireRole("admin", "super_admin"), async (req, res) => {
+  const { defaultTrialDays } = body(z.object({ defaultTrialDays: z.number().int().min(1).max(3650) }), req);
+  await prisma.appConfig.upsert({
+    where: { key: "defaultTrialDays" },
+    update: { value: defaultTrialDays, updatedAt: new Date() },
+    create: { key: "defaultTrialDays", value: defaultTrialDays, updatedAt: new Date() },
+  });
+  res.json({ defaultTrialDays });
+});
+
 adminRouter.delete("/users/:id", requireAuth, requireRole("super_admin"), async (req, res) => {
   const { id } = params(IdParam, req);
   await prisma.user.delete({ where: { id } });

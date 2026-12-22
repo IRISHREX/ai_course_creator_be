@@ -1,6 +1,5 @@
 # Current Tasks
 
-- [x] Add `AppConfig` + `GET /auth/guest-limit` + `PUT /admin/guest-limit` in `backend`
-- [x] Add admin timer selector (`Instantly`, `15s`, `30s`, `2m`, `5m`, `1h`, `5h`) in `AdminUsers.tsx` and dynamic gate in `TopicPage.tsx`
-- [x] Redesign `AuthGateModal.tsx` & `Auth.tsx` with compact form + `"or login using"` icon buttons (Google, Facebook, GitHub)
-- [x] Verify builds and push `production` branch in both repos (awaiting user confirmation before VPS deployment)
+- [x] Add `GET /admin/trial-days`, `PUT /admin/trial-days`, and auto-disable on trial expiry in `backend`
+- [x] Add trial duration selector (`7d`, `10d`, `12d`, `15d`, `1 month`, `1 year`, `Custom`) in `AdminUsers.tsx`
+- [x] Verify `backend` & `frontend` builds locally and push to `origin/production` (awaiting user confirmation before VPS deployment)
