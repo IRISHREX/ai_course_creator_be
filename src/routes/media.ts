@@ -1,6 +1,48 @@
+import crypto from "node:crypto";
 import express, { Router } from "express";
+import { MsEdgeTTS, OUTPUT_FORMAT } from "msedge-tts";
 import { requireAuth, requireRole } from "../auth.js";
-import { deleteS3Object, isS3Configured, listS3Objects, putS3Object } from "../services/s3.js";
+import { deleteS3Object, headS3Object, isS3Configured, listS3Objects, publicUrlForKey, putS3Object } from "../services/s3.js";
+
+const DEFAULT_NEURAL_VOICES: Record<string, string> = {
+  en: "en-US-AriaNeural",
+  hi: "hi-IN-SwaraNeural",
+  bn: "bn-IN-TanishaaNeural",
+  es: "es-ES-ElviraNeural",
+  fr: "fr-FR-DeniseNeural",
+  de: "de-DE-KatjaNeural",
+  ar: "ar-SA-ZariyahNeural",
+  ja: "ja-JP-NanamiNeural",
+  pt: "pt-BR-FranciscaNeural",
+  zh: "zh-CN-XiaoxiaoNeural",
+};
+
+function resolveNeuralVoice(voice?: string, lang?: string) {
+  if (voice && /^[a-z]{2,3}-[A-Z]{2}-.+Neural$/.test(voice.trim())) {
+    return voice.trim();
+  }
+  const shortLang = String(lang || "en").toLowerCase().split(/[-_]/)[0];
+  return DEFAULT_NEURAL_VOICES[shortLang] || DEFAULT_NEURAL_VOICES.en;
+}
+
+async function synthesizeEdgeTtsMp3(text: string, voice: string): Promise<Buffer> {
+  const tts = new MsEdgeTTS({ connectionTimeoutMs: 10000, synthesisTimeoutMs: 25000 });
+  try {
+    await tts.setMetadata(voice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+    const { audioStream } = tts.toStream(text);
+    const chunks: Buffer[] = [];
+    for await (const chunk of audioStream) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    }
+    return Buffer.concat(chunks);
+  } finally {
+    try {
+      tts.close();
+    } catch {
+      // ignore close errors
+    }
+  }
+}
 
 export const mediaRouter = Router();
 
@@ -22,6 +64,42 @@ mediaRouter.get("/music", async (_req, res) => {
   }
   const tracks = await listS3Objects("music/");
   res.json({ configured: true, tracks });
+});
+
+mediaRouter.post("/tts", async (req, res) => {
+  const rawText = typeof (req.body as any)?.text === "string" ? (req.body as any).text : "";
+  const text = rawText.replace(/\s+/g, " ").trim().slice(0, 2500);
+  if (!text) {
+    return res.status(400).json({ error: "Text is required" });
+  }
+
+  const voice = resolveNeuralVoice((req.body as any)?.voice, (req.body as any)?.lang);
+  const hash = crypto.createHash("sha256").update(`${voice}::${text}`).digest("hex");
+  const key = `tts-cache/${hash}.mp3`;
+
+  if (isS3Configured()) {
+    const exists = await headS3Object(key).catch(() => false);
+    if (exists) {
+      return res.json({ url: publicUrlForKey(key), key, voice, cached: true });
+    }
+  }
+
+  const mp3 = await synthesizeEdgeTtsMp3(text, voice);
+  if (!mp3.length) {
+    return res.status(502).json({ error: "Edge TTS returned empty audio" });
+  }
+
+  if (isS3Configured()) {
+    const uploaded = await putS3Object(key, mp3, "audio/mpeg");
+    return res.json({ url: uploaded.url, key: uploaded.key, voice, cached: false });
+  }
+
+  return res.json({
+    audioBase64: mp3.toString("base64"),
+    mimeType: "audio/mpeg",
+    voice,
+    cached: false,
+  });
 });
 
 mediaRouter.post(

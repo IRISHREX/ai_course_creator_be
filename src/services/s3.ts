@@ -145,6 +145,14 @@ export async function listS3Objects(prefix: string): Promise<S3ObjectItem[]> {
   return items;
 }
 
+export async function headS3Object(key: string): Promise<boolean> {
+  if (!isS3Configured()) return false;
+  const cleanKey = key.replace(/^\/+/, "");
+  const req = signRequest("HEAD", `/${env.S3_BUCKET}/${encodeS3Key(cleanKey)}`);
+  const res = await fetch(req.url, { method: "HEAD", headers: req.headers });
+  return res.ok;
+}
+
 export async function deleteS3Object(key: string) {
   const cleanKey = key.replace(/^\/+/, "");
   const req = signRequest("DELETE", `/${env.S3_BUCKET}/${encodeS3Key(cleanKey)}`);
