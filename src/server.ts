@@ -13,6 +13,7 @@ import { adminRouter } from "./routes/admin.js";
 import { aiRouter } from "./routes/ai.js";
 import { aiKeysRouter } from "./routes/aiKeys.js";
 import { progressRouter } from "./routes/progress.js";
+import { mediaRouter } from "./routes/media.js";
 import { prisma } from "./db.js";
 import { errorHandler, notFound } from "./http.js";
 import { logger } from "./logger.js";
@@ -78,6 +79,7 @@ app.use("/admin", adminRouter);
 app.use("/ai", aiRouter);
 app.use("/ai-keys", aiKeysRouter);
 app.use("/progress", progressRouter);
+app.use("/media", mediaRouter);
 
 app.use(notFound);
 app.use(errorHandler);

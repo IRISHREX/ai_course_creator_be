@@ -90,4 +90,9 @@ export const env = {
   FACEBOOK_APP_SECRET: process.env.FACEBOOK_APP_SECRET || "",
   GITHUB_CLIENT_ID: process.env.GITHUB_CLIENT_ID || "",
   GITHUB_CLIENT_SECRET: process.env.GITHUB_CLIENT_SECRET || "",
+  S3_ENDPOINT: (process.env.S3_ENDPOINT || "").replace(/\/$/, ""),
+  S3_BUCKET: process.env.S3_BUCKET || "",
+  S3_REGION: process.env.S3_REGION || "us-east-1",
+  S3_ACCESS_KEY: process.env.S3_ACCESS_KEY || "",
+  S3_SECRET_KEY: process.env.S3_SECRET_KEY || "",
 };
