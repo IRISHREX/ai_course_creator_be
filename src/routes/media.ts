@@ -31,6 +31,18 @@ function resolveNeuralVoice(voice?: string, lang?: string) {
   return DEFAULT_NEURAL_VOICES[shortLang] || DEFAULT_NEURAL_VOICES.en;
 }
 
+function sanitizeTtsText(raw: string) {
+  return raw
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/__(.+?)__/g, "$1")
+    .replace(/`(.+?)`/g, "$1")
+    .replace(/&/g, " and ")
+    .replace(/[<>]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 2500);
+}
+
 async function synthesizeEdgeTtsMp3(text: string, voice: string): Promise<Buffer> {
   const tts = new MsEdgeTTS({ connectionTimeoutMs: 10000, synthesisTimeoutMs: 25000 });
   try {
@@ -48,6 +60,23 @@ async function synthesizeEdgeTtsMp3(text: string, voice: string): Promise<Buffer
       // ignore close errors
     }
   }
+}
+
+async function synthesizeWithRetry(text: string, voice: string, lang?: string): Promise<{ mp3: Buffer; usedVoice: string }> {
+  const shortLang = String(lang || "en").toLowerCase().split(/[-_]/)[0];
+  const fallbackVoice = DEFAULT_NEURAL_VOICES[shortLang] || DEFAULT_NEURAL_VOICES.en;
+  const candidates = voice === fallbackVoice ? [voice, voice] : [voice, voice, fallbackVoice];
+  let lastErr: unknown = null;
+  for (const candidate of candidates) {
+    try {
+      const mp3 = await synthesizeEdgeTtsMp3(text, candidate);
+      if (mp3.length > 0) return { mp3, usedVoice: candidate };
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  if (lastErr) throw lastErr;
+  return { mp3: Buffer.alloc(0), usedVoice: voice };
 }
 
 export const mediaRouter = Router();
@@ -74,7 +103,7 @@ mediaRouter.get("/music", async (_req, res) => {
 
 mediaRouter.post("/tts", async (req, res) => {
   const rawText = typeof (req.body as any)?.text === "string" ? (req.body as any).text : "";
-  const text = rawText.replace(/\s+/g, " ").trim().slice(0, 2500);
+  const text = sanitizeTtsText(rawText);
   if (!text) {
     return res.status(400).json({ error: "Text is required" });
   }
@@ -90,20 +119,24 @@ mediaRouter.post("/tts", async (req, res) => {
     }
   }
 
-  const mp3 = await synthesizeEdgeTtsMp3(text, voice);
+  const { mp3, usedVoice } = await synthesizeWithRetry(text, voice, (req.body as any)?.lang);
   if (!mp3.length) {
     return res.status(502).json({ error: "Edge TTS returned empty audio" });
   }
 
+  const finalKey = usedVoice === voice
+    ? key
+    : `tts-cache/${crypto.createHash("sha256").update(`${usedVoice}::${text}`).digest("hex")}.mp3`;
+
   if (isS3Configured()) {
-    const uploaded = await putS3Object(key, mp3, "audio/mpeg");
-    return res.json({ url: uploaded.url, key: uploaded.key, voice, cached: false });
+    const uploaded = await putS3Object(finalKey, mp3, "audio/mpeg");
+    return res.json({ url: uploaded.url, key: uploaded.key, voice: usedVoice, cached: false });
   }
 
   return res.json({
     audioBase64: mp3.toString("base64"),
     mimeType: "audio/mpeg",
-    voice,
+    voice: usedVoice,
     cached: false,
   });
 });
