@@ -240,6 +240,22 @@ const CreateLinkBody = z.object({
   expiresInDays: z.number().int().min(1).max(365).nullable().optional(),
 });
 
+const ReloadLinkBody = z.object({
+  expiresInDays: z.number().int().min(1).max(365).nullable().optional(),
+});
+
+function issueConnectorToken() {
+  const rawToken = `aic_${randomUUID().replace(/-/g, "")}${crypto.randomBytes(12).toString("hex")}`;
+  const tokenHash = hashConnectorToken(rawToken);
+  const tokenPreview = `${rawToken.slice(0, 10)}...${rawToken.slice(-6)}`;
+  return { rawToken, tokenHash, tokenPreview };
+}
+
+function buildConnectorLinkUrl(req: any, rawToken: string) {
+  const baseApi = (env.API_URL || `${req.protocol}://${req.get("host")}`).replace(/\/+$/, "");
+  return `${baseApi}/connector/link/${rawToken}`;
+}
+
 connectorRouter.get("/links", async (_req, res) => {
   const links = await prisma.connectorLink.findMany({ orderBy: { createdAt: "desc" } });
   res.json({ links });
@@ -247,9 +263,7 @@ connectorRouter.get("/links", async (_req, res) => {
 
 connectorRouter.post("/links", async (req: AuthedRequest, res) => {
   const parsed = CreateLinkBody.parse(req.body || {});
-  const rawToken = `aic_${randomUUID().replace(/-/g, "")}${crypto.randomBytes(12).toString("hex")}`;
-  const tokenHash = hashConnectorToken(rawToken);
-  const tokenPreview = `${rawToken.slice(0, 10)}...${rawToken.slice(-6)}`;
+  const { rawToken, tokenHash, tokenPreview } = issueConnectorToken();
   const expiresAt = parsed.expiresInDays
     ? new Date(Date.now() + parsed.expiresInDays * 24 * 60 * 60 * 1000)
     : null;
@@ -266,8 +280,44 @@ connectorRouter.post("/links", async (req: AuthedRequest, res) => {
     },
   });
 
-  const baseApi = (env.API_URL || `${req.protocol}://${req.get("host")}`).replace(/\/+$/, "");
-  const url = `${baseApi}/connector/link/${rawToken}`;
+  const url = buildConnectorLinkUrl(req, rawToken);
+  res.json({ ok: true, link, token: rawToken, url });
+});
+
+connectorRouter.post("/links/:id/reload", async (req: AuthedRequest, res) => {
+  const existing = await prisma.connectorLink.findUnique({ where: { id: req.params.id } });
+  if (!existing) {
+    throw new HttpError(404, "Connector link not found", "CONNECTOR_NOT_FOUND");
+  }
+
+  const parsed = ReloadLinkBody.parse(req.body || {});
+  const { rawToken, tokenHash, tokenPreview } = issueConnectorToken();
+
+  let nextExpiresAt: Date | null = existing.expiresAt ? new Date(existing.expiresAt) : null;
+  if (parsed.expiresInDays !== undefined) {
+    nextExpiresAt = parsed.expiresInDays
+      ? new Date(Date.now() + parsed.expiresInDays * 24 * 60 * 60 * 1000)
+      : null;
+  } else if (existing.expiresAt) {
+    const createdMs = existing.createdAt ? new Date(existing.createdAt).getTime() : Date.now();
+    const durationMs = Math.max(24 * 60 * 60 * 1000, new Date(existing.expiresAt).getTime() - createdMs);
+    nextExpiresAt = new Date(Date.now() + durationMs);
+  }
+
+  // Overwriting tokenHash in-place immediately invalidates the previously issued link token.
+  const link = await prisma.connectorLink.update({
+    where: { id: existing.id },
+    data: {
+      tokenHash,
+      tokenPreview,
+      active: true,
+      lastUsedAt: null,
+      expiresAt: nextExpiresAt,
+      createdAt: new Date(),
+    },
+  });
+
+  const url = buildConnectorLinkUrl(req, rawToken);
   res.json({ ok: true, link, token: rawToken, url });
 });
 
