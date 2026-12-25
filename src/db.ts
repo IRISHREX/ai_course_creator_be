@@ -150,6 +150,19 @@ const appConfigSchema = new Schema({
   updatedAt: { type: Date, default: Date.now },
 }, baseOptions);
 
+const connectorLinkSchema = new Schema({
+  _id: { type: String, default: id },
+  label: { type: String, default: "AI Connector Link" },
+  tokenHash: { type: String, required: true, unique: true, index: true },
+  tokenPreview: { type: String, required: true },
+  courseId: { type: String, default: null, index: true },
+  createdBy: { type: String, required: true, index: true },
+  active: { type: Boolean, default: true, index: true },
+  lastUsedAt: Date,
+  expiresAt: Date,
+  createdAt: { type: Date, default: Date.now },
+}, baseOptions);
+
 const models: Record<string, any> = {
   user: mongoose.model("User", userSchema, "users"),
   userAiKey: mongoose.model("UserAiKey", userAiKeySchema, "user_ai_keys"),
@@ -162,6 +175,7 @@ const models: Record<string, any> = {
   coursePyq: mongoose.model("CoursePyq", coursePyqSchema, "course_pyq"),
   pyqTopic: mongoose.model("PyqTopic", pyqTopicSchema, "pyq_topics"),
   appConfig: mongoose.model("AppConfig", appConfigSchema, "app_configs"),
+  connectorLink: mongoose.model("ConnectorLink", connectorLinkSchema, "connector_links"),
 };
 
 function plain(value: any): any {
@@ -409,6 +423,7 @@ export const prisma: any = {
   coursePyq: delegate("coursePyq"),
   pyqTopic: delegate("pyqTopic"),
   appConfig: delegate("appConfig"),
+  connectorLink: delegate("connectorLink"),
   async $connect() {
     await mongoose.connect(env.DATABASE_URL);
   },

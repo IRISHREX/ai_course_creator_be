@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import crypto, { randomUUID } from "node:crypto";
 import { Router } from "express";
 import { z } from "zod";
 import { prisma } from "../db.js";
@@ -11,8 +11,270 @@ export const connectorRouter = Router();
 
 const DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite";
 
-// All connector endpoints are strictly admin-only.
+function hashConnectorToken(token: string) {
+  return crypto.createHash("sha256").update(token).digest("hex");
+}
+
+async function resolveConnectorLink(rawToken: string) {
+  const token = String(rawToken || "").trim();
+  if (!token || token.length < 16) {
+    throw new HttpError(401, "Invalid connector link token", "INVALID_CONNECTOR_TOKEN");
+  }
+  const link = await prisma.connectorLink.findUnique({ where: { tokenHash: hashConnectorToken(token) } });
+  if (!link || !link.active) {
+    throw new HttpError(401, "Connector link is invalid or revoked", "CONNECTOR_REVOKED");
+  }
+  if (link.expiresAt && new Date(link.expiresAt).getTime() < Date.now()) {
+    throw new HttpError(401, "Connector link has expired", "CONNECTOR_EXPIRED");
+  }
+  await prisma.connectorLink.update({ where: { id: link.id }, data: { lastUsedAt: new Date() } }).catch(() => undefined);
+  return link;
+}
+
+// Token-protected external AI endpoints (no JWT needed; protected by admin-generated cryptographic token)
+connectorRouter.get("/link/:token", async (req, res) => {
+  const link = await resolveConnectorLink(req.params.token);
+  const queryCourseId = typeof req.query.courseId === "string" ? req.query.courseId.trim() : "";
+  const queryTopicId = typeof req.query.topicId === "string" ? req.query.topicId.trim() : "";
+  const summaryOnly = req.query.include === "summary";
+
+  if (link.courseId && queryCourseId && queryCourseId !== link.courseId) {
+    throw new HttpError(403, "This connector link is scoped to a different course", "SCOPE_MISMATCH");
+  }
+
+  const effectiveCourseId = link.courseId || queryCourseId || undefined;
+  const courses = await prisma.course.findMany({
+    where: effectiveCourseId ? { id: effectiveCourseId } : {},
+    orderBy: { orderIndex: "asc" },
+  });
+
+  const topicWhere: Record<string, any> = {};
+  if (effectiveCourseId) topicWhere.courseId = effectiveCourseId;
+  if (queryTopicId) topicWhere.id = queryTopicId;
+
+  const topics = await prisma.topic.findMany({
+    where: topicWhere,
+    orderBy: [{ unit: "asc" }, { orderIndex: "asc" }],
+  });
+
+  const selfUrl = `${req.protocol}://${req.get("host")}/connector/link/${req.params.token}`;
+  res.json({
+    ok: true,
+    connector: {
+      label: link.label,
+      scopeCourseId: link.courseId || null,
+      pushUrl: selfUrl,
+      supportedMethods: ["POST", "PUT", "PATCH"],
+    },
+    instructions:
+      "Modify any course or topic fields in JSON and send POST/PUT/PATCH to pushUrl with { course?: {...}, courses?: [...], topics?: [{ id, unit, orderIndex, title, summary, content, translations, quiz, mindmap, generationStatus, action?: 'upsert'|'update'|'create'|'delete' }] }.",
+    courses: courses.map((c: any) => ({
+      id: c.id,
+      slug: c.slug,
+      title: c.title,
+      description: c.description,
+      coverEmoji: c.coverEmoji,
+      orderIndex: c.orderIndex,
+      generationStatus: c.generationStatus,
+      tags: c.tags,
+      ...(summaryOnly ? {} : { mindmap: c.mindmap, toc: c.toc }),
+    })),
+    topics: topics.map((t: any) =>
+      summaryOnly
+        ? {
+            id: t.id,
+            courseId: t.courseId,
+            slug: t.slug,
+            unit: t.unit,
+            orderIndex: t.orderIndex,
+            title: t.title,
+            summary: t.summary,
+            generationStatus: t.generationStatus,
+            blockCount: Array.isArray(t.content) ? t.content.length : 0,
+            quizCount: Array.isArray(t.quiz) ? t.quiz.length : 0,
+            languages: Array.isArray(t.translations) ? t.translations.map((tr: any) => tr?.languageCode).filter(Boolean) : [],
+          }
+        : t,
+    ),
+  });
+});
+
+async function handleLinkPush(req: any, res: any) {
+  const link = await resolveConnectorLink(req.params.token);
+  const bodyData = (req.body && typeof req.body === "object" ? req.body : {}) as Record<string, any>;
+
+  const courseInputs = [
+    ...(bodyData.course && typeof bodyData.course === "object" ? [bodyData.course] : []),
+    ...(Array.isArray(bodyData.courses) ? bodyData.courses : []),
+  ];
+  const topicInputs = [
+    ...(bodyData.topic && typeof bodyData.topic === "object" ? [bodyData.topic] : []),
+    ...(Array.isArray(bodyData.topics) ? bodyData.topics : []),
+  ];
+
+  if (!courseInputs.length && !topicInputs.length) {
+    throw new HttpError(400, "Provide course/courses and/or topic/topics in JSON body", "EMPTY_PAYLOAD");
+  }
+
+  let updatedCourses = 0;
+  let updatedTopics = 0;
+  let createdTopics = 0;
+  let deletedTopics = 0;
+  const errors: Array<{ target: string; error: string }> = [];
+
+  for (const c of courseInputs) {
+    try {
+      const targetId = String(c.id || link.courseId || "").trim();
+      if (!targetId) throw new Error("Course id is required");
+      if (link.courseId && targetId !== link.courseId) {
+        throw new Error("Course outside connector link scope");
+      }
+      const patch: Record<string, any> = {};
+      for (const field of ["title", "description", "coverEmoji", "orderIndex", "generationStatus", "tags", "mindmap", "toc"]) {
+        if (typeof c[field] !== "undefined") patch[field] = c[field];
+      }
+      if (Object.keys(patch).length > 0) {
+        await prisma.course.update({ where: { id: targetId }, data: patch });
+        updatedCourses += 1;
+      }
+    } catch (err: any) {
+      errors.push({ target: `course:${c?.id || "unknown"}`, error: err?.message || String(err) });
+    }
+  }
+
+  for (const item of topicInputs) {
+    try {
+      const action = String(item.action || (item.id ? "update" : "create")).toLowerCase();
+      const targetId = item.id ? String(item.id) : "";
+      const targetCourseId = String(item.courseId || link.courseId || "").trim();
+
+      if (action === "delete") {
+        if (!targetId) throw new Error("Topic id is required for delete");
+        const existing = await prisma.topic.findUnique({ where: { id: targetId } });
+        if (!existing) throw new Error("Topic not found");
+        if (link.courseId && existing.courseId !== link.courseId) throw new Error("Topic outside link scope");
+        await prisma.topic.delete({ where: { id: targetId } });
+        deletedTopics += 1;
+        continue;
+      }
+
+      if (action === "create" || (action === "upsert" && !targetId)) {
+        if (!targetCourseId || !item.title) throw new Error("Topic create requires courseId and title");
+        if (link.courseId && targetCourseId !== link.courseId) throw new Error("Topic outside link scope");
+        const slug =
+          item.slug ||
+          `${String(item.title).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 48)}-${randomUUID().slice(0, 6)}`;
+        await prisma.topic.create({
+          data: {
+            courseId: targetCourseId,
+            slug,
+            unit: typeof item.unit === "number" ? Math.max(1, Math.round(item.unit)) : 1,
+            orderIndex: typeof item.orderIndex === "number" ? Math.round(item.orderIndex) : 0,
+            title: String(item.title),
+            summary: String(item.summary || ""),
+            content: Array.isArray(item.content) ? item.content : [],
+            translations: Array.isArray(item.translations) ? item.translations : [],
+            quiz: Array.isArray(item.quiz) ? item.quiz.slice(0, 10) : [],
+            mindmap: item.mindmap ?? null,
+            visualization: item.visualization ?? null,
+            generationStatus: String(item.generationStatus || "ready"),
+          },
+        });
+        createdTopics += 1;
+        continue;
+      }
+
+      if (!targetId) throw new Error("Topic id is required for update");
+      const before = await prisma.topic.findUnique({ where: { id: targetId } });
+      if (!before) throw new Error("Topic not found");
+      if (link.courseId && before.courseId !== link.courseId) throw new Error("Topic outside link scope");
+
+      const patch: Record<string, any> = {};
+      for (const field of ["unit", "orderIndex", "title", "summary", "content", "translations", "quiz", "mindmap", "visualization", "generationStatus"]) {
+        if (typeof item[field] !== "undefined") {
+          patch[field] = field === "quiz" && Array.isArray(item[field]) ? item[field].slice(0, 10) : item[field];
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        await prisma.topic.update({ where: { id: before.id }, data: patch });
+        await prisma.topicVersion.create({
+          data: {
+            topicId: before.id,
+            title: before.title,
+            summary: before.summary,
+            content: before.content,
+            quiz: before.quiz,
+            mindmap: before.mindmap,
+            visualization: before.visualization,
+            note: `External AI Connector push (${link.label})`,
+            createdBy: link.createdBy,
+          },
+        });
+        updatedTopics += 1;
+      }
+    } catch (err: any) {
+      errors.push({ target: `topic:${item?.id || item?.title || "unknown"}`, error: err?.message || String(err) });
+    }
+  }
+
+  res.json({
+    ok: errors.length === 0,
+    updatedCourses,
+    updatedTopics,
+    createdTopics,
+    deletedTopics,
+    errors,
+  });
+}
+
+connectorRouter.post("/link/:token", handleLinkPush);
+connectorRouter.put("/link/:token", handleLinkPush);
+connectorRouter.patch("/link/:token", handleLinkPush);
+
+// All remaining connector endpoints are strictly admin-only.
 connectorRouter.use(requireAuth, requireRole("admin", "super_admin"));
+
+const CreateLinkBody = z.object({
+  label: z.string().min(1).max(120).default("External AI Connector"),
+  courseId: z.string().nullable().optional(),
+  expiresInDays: z.number().int().min(1).max(365).nullable().optional(),
+});
+
+connectorRouter.get("/links", async (_req, res) => {
+  const links = await prisma.connectorLink.findMany({ orderBy: { createdAt: "desc" } });
+  res.json({ links });
+});
+
+connectorRouter.post("/links", async (req: AuthedRequest, res) => {
+  const parsed = CreateLinkBody.parse(req.body || {});
+  const rawToken = `aic_${randomUUID().replace(/-/g, "")}${crypto.randomBytes(12).toString("hex")}`;
+  const tokenHash = hashConnectorToken(rawToken);
+  const tokenPreview = `${rawToken.slice(0, 10)}...${rawToken.slice(-6)}`;
+  const expiresAt = parsed.expiresInDays
+    ? new Date(Date.now() + parsed.expiresInDays * 24 * 60 * 60 * 1000)
+    : null;
+
+  const link = await prisma.connectorLink.create({
+    data: {
+      label: parsed.label,
+      tokenHash,
+      tokenPreview,
+      courseId: parsed.courseId || null,
+      createdBy: req.user!.id,
+      active: true,
+      expiresAt,
+    },
+  });
+
+  const baseApi = (env.API_URL || `${req.protocol}://${req.get("host")}`).replace(/\/+$/, "");
+  const url = `${baseApi}/connector/link/${rawToken}`;
+  res.json({ ok: true, link, token: rawToken, url });
+});
+
+connectorRouter.delete("/links/:id", async (req, res) => {
+  await prisma.connectorLink.delete({ where: { id: req.params.id } });
+  res.json({ ok: true });
+});
 
 function isKeyOrQuotaError(status: number, message: string) {
   return status === 401 || status === 403 || status === 429 || /quota|rate|limit|api key|permission|exceeded|resource_exhausted/i.test(message);
